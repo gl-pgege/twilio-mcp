@@ -14,6 +14,17 @@ An MCP server that lets agents place outbound phone calls and hold conversations
 
 Several calls can run at once. `wait_for_events` with `call_id: "*"` follows all of them.
 
+Turn-taking:
+
+- Twilio's turn detection decides when the other person has finished speaking, rather than ending the turn at the first pause.
+- Short acknowledgements ("mm-hmm") don't interrupt.
+- While the other person is talking, fillers are skipped, and anything the agent says is held until they finish.
+
+Restarts:
+
+- Calls survive a server restart. Twilio reconnects the voice WebSocket (`applicationReconnect`), and the server rebuilds the call from its stored events.
+- Calls that nobody reconnects within `RECONNECT_GRACE_MS` are hung up.
+
 | Tool                               | Purpose                                                                                             |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `place_call`                       | Start a call: `to`, `goal`, `context`, `opening_line`, `responder`, `fallback`, `voice`, `language` |
@@ -36,11 +47,17 @@ Requirements: Node 24, Docker, a Twilio account with a voice number, and a publi
    - `ALLOWED_DESTINATIONS`: the numbers or prefixes you may call. Empty blocks every call.
    - `ANTHROPIC_API_KEY` to enable autopilot and call summaries.
 4. `yarn start` runs Postgres, the migrations, the API on http://localhost:3011/api and the call console on http://localhost:5173.
-5. Connect an agent:
+5. Connect an agent, in one of two ways:
 
-   ```
-   claude mcp add --transport http phone http://localhost:3011/api/mcp --header "Authorization: Bearer <MCP_TOKEN>"
-   ```
+   - **stdio**: the client launches the server itself. Build once with `yarn build`, then:
+     ```
+     claude mcp add phone -- node /absolute/path/to/twilio-mcp/apps/api/dist/stdio.js
+     ```
+     The stdio process reads the repo's `.env`, and it also runs the HTTP server that Twilio calls (webhooks and the voice WebSocket) on `PORT`. Run one server per database: either stdio or `yarn start`, not both.
+   - **HTTP**: connect to a running server (`yarn start`):
+     ```
+     claude mcp add --transport http phone http://localhost:3011/api/mcp --header "Authorization: Bearer <MCP_TOKEN>"
+     ```
 
 Twilio trial accounts can only call verified numbers. Callers hear `AI_DISCLOSURE` first. Recording is off. Check the consent and robocall rules (for example the US TCPA) for the places you call.
 
@@ -49,7 +66,7 @@ Twilio trial accounts can only call verified numbers. Callers hear `AI_DISCLOSUR
 - Autopilot model: `AUTOPILOT_MODEL` and `AUTOPILOT_EFFORT`. The default is `claude-opus-5-5` at `low` effort. `claude-haiku-5-5` is faster and cheaper.
 - Voice: `TTS_PROVIDER`, `DEFAULT_VOICE`, `DEFAULT_LANGUAGE`. You can also set them per call.
 - Limits: `MAX_CONCURRENT_CALLS`, `MAX_CALL_SECONDS`.
-- Timing: `FILLER_DELAY_MS`, `AGENT_TIMEOUT_MS`, `SUPERVISOR_WAIT_MS`.
+- Timing: `FILLER_DELAY_MS`, `AGENT_TIMEOUT_MS`, `SUPERVISOR_WAIT_MS`, `TURN_MIN_SILENCE_MS`, `RECONNECT_GRACE_MS`.
 
 ## Layout
 
@@ -57,7 +74,7 @@ Twilio trial accounts can only call verified numbers. Callers hear `AI_DISCLOSUR
 apps/api/src/modules/calls      call state, event log + long-poll, responder switching, REST + SSE for the console
 apps/api/src/modules/twilio     REST dialing, TwiML + status webhooks, ConversationRelay WebSocket
 apps/api/src/modules/autopilot  Claude responder and call summaries
-apps/api/src/modules/mcp        Streamable HTTP MCP endpoint (/api/mcp)
+apps/api/src/modules/mcp        MCP tools via @nestjs/mcp: Streamable HTTP (/api/mcp) and stdio (dist/stdio.js)
 apps/web                        call console: call list and live transcripts
 packages/contracts              tool schemas, call and event types
 packages/database               Prisma schema (Call, CallEvent)

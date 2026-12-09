@@ -25,6 +25,7 @@ model Call {
   createdAt      DateTime    @default(now())
   answeredAt     DateTime?
   endedAt        DateTime?
+  heartbeatAt    DateTime?
   events         CallEvent[]
 
   @@index([status])

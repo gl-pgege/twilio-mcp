@@ -1,7 +1,7 @@
 import { AutopilotModule } from './autopilot/autopilot.module.js';
 import { CallsModule } from './calls/calls.module.js';
 import { HealthModule } from './health/health.module.js';
-import { McpModule } from './mcp/mcp.module.js';
+import { McpServerModule } from './mcp/mcp-server.module.js';
 import { TwilioModule } from './twilio/twilio.module.js';
 
 export const featureModules = {
@@ -9,7 +9,7 @@ export const featureModules = {
   calls: CallsModule,
   twilio: TwilioModule.register(),
   autopilot: AutopilotModule.register(),
-  mcp: McpModule.register(),
+  mcp: McpServerModule.register(),
 };
 
 export type FeatureName = keyof typeof featureModules;

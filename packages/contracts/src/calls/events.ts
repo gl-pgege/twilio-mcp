@@ -12,6 +12,7 @@ const payloads = {
   'responder.changed': z.object({ mode: ResponderModeSchema, reason: z.string() }),
   'supervisor.instruction': z.object({ text: z.string() }),
   'autopilot.question': z.object({ question: z.string() }),
+  'call.reconnected': z.object({}),
   'call.error': z.object({ message: z.string() }),
   'call.ended': z.object({ status: CallStatusSchema, summary: z.string().nullable() }),
 } as const;

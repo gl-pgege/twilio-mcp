@@ -22,7 +22,7 @@ export class TwilioController {
   @Header('Content-Type', 'text/xml')
   async voice(@Param('callId', { schema: IdSchema }) callId: string) {
     const response = new twilio.twiml.VoiceResponse();
-    if (!this.calls.isLive(callId)) {
+    if (!(await this.calls.isOpen(callId))) {
       response.hangup();
       return response.toString();
     }
@@ -35,6 +35,13 @@ export class TwilioController {
       ttsProvider: env.TTS_PROVIDER,
       interruptible: 'any',
       dtmfDetection: true,
+      turnDetection: true,
+      turnMinSilence: String(env.TURN_MIN_SILENCE_MS),
+      partialPrompts: true,
+      includeInPrompt: 'turn-state',
+      ignorebackchannel: 'true',
+      echoPromptFiltering: true,
+      applicationReconnect: true,
     });
     return response.toString();
   }

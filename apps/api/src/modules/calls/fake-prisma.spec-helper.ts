@@ -1,5 +1,14 @@
 import type { CallEvent as CallEventRecord, PrismaClient } from '@twilio-mcp/database';
 
+type StatusWhere = { status?: { in?: string[]; notIn?: string[] } };
+
+const matchesStatus = (where?: StatusWhere) => (record: Record<string, unknown>) => {
+  const status = record.status as string;
+  if (where?.status?.in && !where.status.in.includes(status)) return false;
+  if (where?.status?.notIn?.includes(status)) return false;
+  return true;
+};
+
 export const fakePrisma = () => {
   const calls = new Map<string, Record<string, unknown>>();
   const events: CallEventRecord[] = [];
@@ -36,8 +45,25 @@ export const fakePrisma = () => {
       findUnique: vi.fn(
         async ({ where }: { where: { id: string } }) => calls.get(where.id) ?? null,
       ),
-      findMany: vi.fn(async () => [...calls.values()]),
-      updateMany: vi.fn(async () => ({ count: 0 })),
+      findMany: vi.fn(async ({ where }: { where?: StatusWhere } = {}) =>
+        [...calls.values()].filter(matchesStatus(where)),
+      ),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: { in: string[] } };
+          data: Record<string, unknown>;
+        }) => {
+          for (const id of where.id.in) calls.set(id, { ...calls.get(id), ...data });
+          return { count: where.id.in.length };
+        },
+      ),
+      count: vi.fn(
+        async ({ where }: { where?: StatusWhere } = {}) =>
+          [...calls.values()].filter(matchesStatus(where)).length,
+      ),
     },
     callEvent: {
       create: vi.fn(async ({ data }: { data: { callId: string; type: string; data: unknown } }) => {
