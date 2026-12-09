@@ -1,0 +1,42 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Call {
+  id             String      @id @default(uuid())
+  providerCallId String?     @unique
+  to             String
+  from           String
+  goal           String
+  context        String      @default("")
+  openingLine    String?
+  responder      String
+  fallback       String
+  voice          String?
+  language       String?
+  status         String
+  summary        String?
+  createdAt      DateTime    @default(now())
+  answeredAt     DateTime?
+  endedAt        DateTime?
+  events         CallEvent[]
+
+  @@index([status])
+}
+
+model CallEvent {
+  seq       Int      @id @default(autoincrement())
+  callId    String
+  call      Call     @relation(fields: [callId], references: [id], onDelete: Cascade)
+  type      String
+  data      Json
+  createdAt DateTime @default(now())
+
+  @@index([callId, seq])
+}

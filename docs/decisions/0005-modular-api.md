@@ -1,0 +1,3 @@
+# 0005: Modular API, mergeable or split
+
+Each feature is a self-contained Nest module (`apps/api/src/modules/<name>`) registered in `modules/index.ts`. `AppModule.register(ENABLED_MODULES)` mounts the chosen modules in one process (`all` by default). Run the same build as several processes with different `ENABLED_MODULES` and `PORT` to split. When a module needs its own codebase or deploy cadence, copy `apps/api` to `apps/<name>-service`, keep only that module, and import the same `@twilio-mcp/database` and `@twilio-mcp/contracts`. Modules must not import each other's internals: depend on exported services only, so splitting later means swapping that call for HTTP.

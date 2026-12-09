@@ -1,0 +1,38 @@
+{
+  "name": "twilio-mcp",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "infra"
+  ],
+  "scripts": {
+    "setup": "test -f .env || cp .env.example .env",
+    "start": "yarn infra:up && yarn db:deploy && yarn dev",
+    "dev": "nx run-many -t dev -p web api",
+    "dev:web": "nx run web:dev",
+    "dev:api": "nx run api:dev",
+    "infra:up": "yarn setup && nx run infra:start",
+    "infra:down": "nx run infra:stop",
+    "infra:logs": "nx run infra:logs",
+    "infra:reset": "nx run infra:reset",
+    "db:migrate": "nx run database:migrate",
+    "db:deploy": "nx run database:deploy",
+    "db:studio": "nx run database:studio",
+    "build": "nx run-many -t build",
+    "lint": "nx run-many -t lint",
+    "typecheck": "nx run-many -t typecheck",
+    "test": "nx run-many -t test",
+    "format": "prettier --write .",
+    "graph": "nx graph"
+  },
+  "packageManager": "yarn@4.12.0",
+  "devDependencies": {
+    "@types/node": "^24",
+    "nx": "^24.1.0",
+    "oxlint": "^1.95.0",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3"
+  }
+}

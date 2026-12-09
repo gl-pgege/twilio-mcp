@@ -1,0 +1,6 @@
+.yarn
+dist
+.nx
+packages/database/src/generated
+packages/database/prisma/migrations
+yarn.lock

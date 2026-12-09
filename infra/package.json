@@ -1,0 +1,14 @@
+{
+  "name": "@twilio-mcp/infra",
+  "private": true,
+  "version": "0.0.0",
+  "nx": {
+    "name": "infra"
+  },
+  "scripts": {
+    "start": "docker compose --env-file ../.env up -d --wait",
+    "stop": "docker compose --env-file ../.env down",
+    "logs": "docker compose --env-file ../.env logs -f",
+    "reset": "docker compose --env-file ../.env down -v"
+  }
+}

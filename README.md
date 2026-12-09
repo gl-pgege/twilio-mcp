@@ -1,0 +1,66 @@
+# Twilio MCP
+
+An MCP server that lets agents place outbound phone calls and hold conversations. Twilio ConversationRelay handles speech-to-text, text-to-speech and barge-in. The agent talks through MCP tools, or hands the call to a Claude "autopilot" that runs inside the server.
+
+## How a call works
+
+1. `place_call` returns a `call_id` immediately. The phone rings in the background.
+2. The agent loops on `wait_for_events` with a cursor. This is a long-poll: it returns the moment the other party finishes speaking, or after `timeout_ms` (25 s max).
+3. In **agent** mode the agent answers each `caller.utterance` with `say`. If it is slow, the server plays a short filler after `FILLER_DELAY_MS`. After `AGENT_TIMEOUT_MS` it either hands the call to autopilot or keeps playing fillers, depending on the call's `fallback`.
+4. In **autopilot** mode Claude streams replies straight into the call. The agent watches the events and can:
+   - answer `autopilot.question` with `send_instruction`
+   - take over with `set_responder mode=agent`
+5. `call.ended` carries the final status and a summary. `get_call` returns the full transcript.
+
+Several calls can run at once. `wait_for_events` with `call_id: "*"` follows all of them.
+
+| Tool                               | Purpose                                                                                             |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `place_call`                       | Start a call: `to`, `goal`, `context`, `opening_line`, `responder`, `fallback`, `voice`, `language` |
+| `wait_for_events`                  | Long-poll a call's event stream, or all calls with `*`                                              |
+| `say`                              | Speak (optionally `end_call_after`)                                                                 |
+| `send_digits`                      | DTMF tones for phone menus                                                                          |
+| `set_responder`                    | Switch between agent and autopilot                                                                  |
+| `send_instruction`                 | Private guidance for the autopilot, and answers to its questions                                    |
+| `hangup`, `get_call`, `list_calls` | Control and history                                                                                 |
+
+## Setup
+
+Requirements: Node 24, Docker, a Twilio account with a voice number, and a public HTTPS URL for Twilio webhooks.
+
+1. `yarn install`, then `yarn setup` to create `.env` from `.env.example`.
+2. Expose the API: `cloudflared tunnel --url http://localhost:3011` (or `ngrok http 3011`), then set `PUBLIC_URL` to the HTTPS URL it prints.
+3. Fill in `.env`:
+   - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`.
+   - `MCP_TOKEN`, for example from `openssl rand -hex 24`.
+   - `ALLOWED_DESTINATIONS`: the numbers or prefixes you may call. Empty blocks every call.
+   - `ANTHROPIC_API_KEY` to enable autopilot and call summaries.
+4. `yarn start` runs Postgres, the migrations, the API on http://localhost:3011/api and the call console on http://localhost:5173.
+5. Connect an agent:
+
+   ```
+   claude mcp add --transport http phone http://localhost:3011/api/mcp --header "Authorization: Bearer <MCP_TOKEN>"
+   ```
+
+Twilio trial accounts can only call verified numbers. Callers hear `AI_DISCLOSURE` first. Recording is off. Check the consent and robocall rules (for example the US TCPA) for the places you call.
+
+### Tuning
+
+- Autopilot model: `AUTOPILOT_MODEL` and `AUTOPILOT_EFFORT`. The default is `claude-opus-5-5` at `low` effort. `claude-haiku-5-5` is faster and cheaper.
+- Voice: `TTS_PROVIDER`, `DEFAULT_VOICE`, `DEFAULT_LANGUAGE`. You can also set them per call.
+- Limits: `MAX_CONCURRENT_CALLS`, `MAX_CALL_SECONDS`.
+- Timing: `FILLER_DELAY_MS`, `AGENT_TIMEOUT_MS`, `SUPERVISOR_WAIT_MS`.
+
+## Layout
+
+```
+apps/api/src/modules/calls      call state, event log + long-poll, responder switching, REST + SSE for the console
+apps/api/src/modules/twilio     REST dialing, TwiML + status webhooks, ConversationRelay WebSocket
+apps/api/src/modules/autopilot  Claude responder and call summaries
+apps/api/src/modules/mcp        Streamable HTTP MCP endpoint (/api/mcp)
+apps/web                        call console: call list and live transcripts
+packages/contracts              tool schemas, call and event types
+packages/database               Prisma schema (Call, CallEvent)
+```
+
+Scripts: `yarn dev`, `yarn build`, `yarn lint`, `yarn typecheck`, `yarn test`, `yarn db:migrate`, `yarn infra:up|down`. See `CLAUDE.md` and `docs/`.
