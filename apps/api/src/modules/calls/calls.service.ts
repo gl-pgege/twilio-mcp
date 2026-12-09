@@ -5,7 +5,8 @@ import {
   Logger,
   NotFoundException,
   ServiceUnavailableException,
-  type OnModuleInit,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
 } from '@nestjs/common';
 import { PrismaClient, type Call as CallRecord } from '@twilio-mcp/database';
 import {
@@ -24,37 +25,18 @@ import {
 } from '@twilio-mcp/contracts';
 import { env } from '../../config/env.js';
 import { CallEventLog } from './call-event-log.js';
+import { createRuntime, replayEvents, type CallRuntime } from './call-runtime.js';
 import {
   providerStatusMap,
   type AutopilotDriver,
-  type AutopilotSession,
   type TelephonyProvider,
-  type TranscriptLine,
   type VoiceSession,
 } from './ports.js';
 
-interface CallRuntime {
-  id: string;
-  to: string;
-  goal: string;
-  context: string;
-  mode: ResponderMode;
-  fallback: AgentFallback;
-  providerCallId?: string;
-  session?: VoiceSession;
-  pending: string[];
-  awaitingReply: boolean;
-  fillersThisTurn: number;
-  fillerTimer?: NodeJS.Timeout;
-  agentTimer?: NodeJS.Timeout;
-  autopilot?: AutopilotSession;
-  instructions: string[];
-  transcript: TranscriptLine[];
-  supervisorWaiters: ((answer: string) => void)[];
-  ending: boolean;
-}
-
 const MAX_FILLERS_PER_TURN = 3;
+const MAX_HOLD_MS = 4_000;
+const HEARTBEAT_MS = 5_000;
+const openStatuses = { notIn: [...terminalCallStatuses] };
 
 export const estimateSpeechMs = (text: string) =>
   800 + text.trim().split(/\s+/).filter(Boolean).length * 400;
@@ -77,10 +59,15 @@ const toCall = (record: CallRecord): Call => ({
   endedAt: record.endedAt?.toISOString() ?? null,
 });
 
+const isOpenRecord = (record: CallRecord) => !isTerminalStatus(record.status as CallStatus);
+
 @Injectable()
-export class CallsService implements OnModuleInit {
+export class CallsService implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(CallsService.name);
   private readonly runtimes = new Map<string, CallRuntime>();
+  private readonly restoring = new Map<string, Promise<CallRuntime>>();
+  private readonly orphanTimers = new Set<NodeJS.Timeout>();
+  private heartbeat?: NodeJS.Timeout;
   private telephony?: TelephonyProvider;
   private autopilotDriver?: AutopilotDriver;
 
@@ -89,11 +76,16 @@ export class CallsService implements OnModuleInit {
     private readonly log: CallEventLog,
   ) {}
 
-  async onModuleInit() {
-    await this.prisma.call.updateMany({
-      where: { status: { notIn: [...terminalCallStatuses] } },
-      data: { status: 'failed', endedAt: new Date() },
-    });
+  async onApplicationBootstrap() {
+    this.heartbeat = setInterval(() => void this.beat(), HEARTBEAT_MS);
+    const open = await this.prisma.call.findMany({ where: { status: openStatuses } });
+    await Promise.all(open.map((record) => this.reconcile(record)));
+  }
+
+  onApplicationShutdown() {
+    clearInterval(this.heartbeat);
+    for (const timer of this.orphanTimers) clearTimeout(timer);
+    for (const runtime of this.runtimes.values()) this.dispose(runtime);
   }
 
   registerTelephony(provider: TelephonyProvider) {
@@ -112,8 +104,9 @@ export class CallsService implements OnModuleInit {
         `${input.to} is not in ALLOWED_DESTINATIONS. Add the number or its prefix to the server configuration`,
       );
     }
-    if (this.runtimes.size >= env.MAX_CONCURRENT_CALLS) {
-      throw new ConflictException(`Already running ${this.runtimes.size} calls (the limit)`);
+    const active = await this.prisma.call.count({ where: { status: openStatuses } });
+    if (active >= env.MAX_CONCURRENT_CALLS) {
+      throw new ConflictException(`Already running ${active} calls (the limit)`);
     }
     if (input.responder === 'autopilot' && !this.autopilotDriver) {
       throw new ServiceUnavailableException('Autopilot is not configured on this server');
@@ -131,23 +124,10 @@ export class CallsService implements OnModuleInit {
         voice: input.voice,
         language: input.language,
         status: 'queued',
+        heartbeatAt: new Date(),
       },
     });
-    const runtime: CallRuntime = {
-      id: record.id,
-      to: record.to,
-      goal: record.goal,
-      context: record.context,
-      mode: input.responder,
-      fallback: input.fallback,
-      pending: [],
-      awaitingReply: false,
-      fillersThisTurn: 0,
-      instructions: [],
-      transcript: [],
-      supervisorWaiters: [],
-      ending: false,
-    };
+    const runtime = createRuntime(record);
     this.runtimes.set(record.id, runtime);
     await this.emit(runtime.id, { type: 'call.status', data: { status: 'queued' } });
 
@@ -181,42 +161,62 @@ export class CallsService implements OnModuleInit {
     };
   }
 
-  isLive(callId: string) {
-    return this.runtimes.has(callId);
+  async isOpen(callId: string) {
+    if (this.runtimes.has(callId)) return true;
+    const record = await this.prisma.call.findUnique({ where: { id: callId } });
+    return record ? isOpenRecord(record) : false;
   }
 
-  async attachSession(callId: string, session: VoiceSession, greeting: string) {
-    const runtime = this.runtime(callId);
+  async attachSession(callId: string, session: VoiceSession, reconnect = false) {
+    const runtime = await this.live(callId);
     runtime.session = session;
-    if (greeting) {
-      runtime.transcript.push({ speaker: 'assistant', text: greeting });
-      await this.emit(callId, {
-        type: 'assistant.said',
-        data: { text: greeting, by: runtime.mode },
-      });
+    runtime.callerSpeaking = false;
+    if (reconnect) {
+      await this.emit(callId, { type: 'call.reconnected', data: {} });
+      if (runtime.awaitingReply) this.resumeTurn(runtime);
+    } else {
+      const { greeting } = await this.connectSettings(callId);
+      if (greeting) {
+        runtime.transcript.push({ speaker: 'assistant', text: greeting });
+        await this.emit(callId, {
+          type: 'assistant.said',
+          data: { text: greeting, by: runtime.mode },
+        });
+      }
     }
-    for (const text of runtime.pending.splice(0)) session.speak(text, true);
+    for (const chunk of runtime.pending.splice(0)) this.send(runtime, chunk.token, chunk.last);
   }
 
   detachSession(callId: string, session: VoiceSession) {
     const runtime = this.runtimes.get(callId);
     if (runtime?.session !== session) return;
     runtime.session = undefined;
-    this.clearTimers(runtime);
+    this.dispose(runtime);
+  }
+
+  async onCallerSpeechStarted(callId: string) {
+    const runtime = await this.live(callId);
+    runtime.callerSpeaking = true;
+    clearTimeout(runtime.fillerTimer);
+    runtime.fillerTimer = undefined;
     runtime.autopilot?.abort();
+    clearTimeout(runtime.holdTimer);
+    runtime.holdTimer = setTimeout(() => this.releaseHeld(runtime), MAX_HOLD_MS);
   }
 
   async onCallerSpeech(callId: string, text: string) {
-    const runtime = this.runtime(callId);
+    const runtime = await this.live(callId);
     runtime.transcript.push({ speaker: 'caller', text });
     await this.emit(callId, { type: 'caller.utterance', data: { text } });
+    const hadHeld = runtime.held.length > 0;
+    this.releaseHeld(runtime);
     if (runtime.ending) return;
     if (runtime.mode === 'autopilot') void this.runAutopilot(runtime);
-    else this.startAgentTurn(runtime);
+    else this.startAgentTurn(runtime, hadHeld);
   }
 
   async onCallerInterrupt(callId: string, heardUntil: string) {
-    const runtime = this.runtime(callId);
+    const runtime = await this.live(callId);
     runtime.autopilot?.abort();
     const last = runtime.transcript.at(-1);
     if (last?.speaker === 'assistant' && heardUntil) last.text = `${heardUntil}…`;
@@ -232,20 +232,21 @@ export class CallsService implements OnModuleInit {
   }
 
   async say(callId: string, text: string, endCallAfter = false) {
-    const runtime = this.runtime(callId);
+    const runtime = await this.live(callId);
     if (runtime.ending) throw new ConflictException('The call is ending');
     runtime.autopilot?.abort();
     this.clearTimers(runtime);
     runtime.awaitingReply = false;
-    this.speak(runtime, text);
+    const held = !!runtime.session && runtime.callerSpeaking;
+    this.send(runtime, text, true);
     runtime.transcript.push({ speaker: 'assistant', text });
     await this.emit(callId, { type: 'assistant.said', data: { text, by: 'agent' } });
     if (endCallAfter) this.hangupAfterSpeech(runtime, text);
-    return { queued: !runtime.session };
+    return { queued: !runtime.session, held };
   }
 
   async sendDigits(callId: string, digits: string, by: ResponderMode = 'agent') {
-    const runtime = this.runtime(callId);
+    const runtime = await this.live(callId);
     if (!runtime.session) throw new ConflictException('The call is not connected yet');
     runtime.session.sendDigits(digits);
     await this.emit(callId, { type: 'assistant.digits', data: { digits, by } });
@@ -257,11 +258,11 @@ export class CallsService implements OnModuleInit {
     instructions?: string,
     reason = 'requested',
   ) {
-    const runtime = this.runtime(callId);
+    const runtime = await this.live(callId);
     if (mode === 'autopilot' && !this.autopilotDriver) {
       throw new ServiceUnavailableException('Autopilot is not configured on this server');
     }
-    if (instructions) runtime.instructions.push(instructions);
+    if (instructions) await this.addInstruction(runtime, instructions);
     if (runtime.mode !== mode) {
       runtime.mode = mode;
       await this.prisma.call.update({ where: { id: callId }, data: { responder: mode } });
@@ -275,15 +276,15 @@ export class CallsService implements OnModuleInit {
   }
 
   async sendInstruction(callId: string, text: string) {
-    const runtime = this.runtime(callId);
-    runtime.instructions.push(text);
+    const runtime = await this.live(callId);
+    await this.addInstruction(runtime, text);
     for (const resolve of runtime.supervisorWaiters.splice(0)) resolve(text);
-    await this.emit(callId, { type: 'supervisor.instruction', data: { text } });
   }
 
   async hangup(callId: string) {
-    const runtime = this.runtimes.get(callId);
-    if (!runtime) return toCall(await this.findRecord(callId));
+    const record = await this.findRecord(callId);
+    if (!isOpenRecord(record)) return toCall(record);
+    const runtime = await this.live(callId);
     runtime.ending = true;
     this.clearTimers(runtime);
     runtime.autopilot?.abort();
@@ -302,8 +303,7 @@ export class CallsService implements OnModuleInit {
     const status = providerStatusMap[providerStatus];
     if (!status) return;
     const record = await this.prisma.call.findUnique({ where: { id: callId } });
-    if (!record || isTerminalStatus(record.status as CallStatus) || record.status === status)
-      return;
+    if (!record || !isOpenRecord(record) || record.status === status) return;
     await this.prisma.call.update({
       where: { id: callId },
       data: {
@@ -326,26 +326,27 @@ export class CallsService implements OnModuleInit {
   }
 
   async getCall(callId: string): Promise<CallDetail> {
-    const call = toCall(await this.findRecord(callId));
+    const record = await this.findRecord(callId);
     const events = await this.log.list({ callId, after: 0, limit: 2_000 });
     const transcript = events.flatMap((event): TranscriptEntry[] => {
-      if (event.type === 'caller.utterance')
+      if (event.type === 'caller.utterance') {
         return [{ speaker: 'caller', text: event.data.text, at: event.at }];
-      if (event.type === 'assistant.said')
+      }
+      if (event.type === 'assistant.said') {
         return [{ speaker: event.data.by, text: event.data.text, at: event.at }];
+      }
       return [];
     });
     const cursor = events.at(-1)?.seq ?? 0;
-    return { ...call, live: this.isLive(callId), transcript, cursor };
+    return { ...toCall(record), live: isOpenRecord(record), transcript, cursor };
   }
 
   async listCalls({ status, limit }: ListCalls) {
-    const terminal = [...terminalCallStatuses];
     const where =
       status === 'active'
-        ? { status: { notIn: terminal } }
+        ? { status: openStatuses }
         : status === 'ended'
-          ? { status: { in: terminal } }
+          ? { status: { in: [...terminalCallStatuses] } }
           : {};
     const records = await this.prisma.call.findMany({
       where,
@@ -355,11 +356,66 @@ export class CallsService implements OnModuleInit {
     return records.map(toCall);
   }
 
-  private startAgentTurn(runtime: CallRuntime) {
+  private async reconcile(record: CallRecord) {
+    if (this.telephony && record.providerCallId) {
+      try {
+        const providerStatus = await this.telephony.getStatus(record.providerCallId);
+        const status = providerStatusMap[providerStatus];
+        if (status && isTerminalStatus(status)) {
+          await this.onProviderStatus(record.id, providerStatus);
+          return;
+        }
+      } catch (error) {
+        this.logger.warn(`Could not check call ${record.id} after restart: ${String(error)}`);
+      }
+    }
+    this.scheduleOrphanCheck(record.id);
+  }
+
+  private scheduleOrphanCheck(callId: string) {
+    const timer = setTimeout(() => {
+      this.orphanTimers.delete(timer);
+      void this.closeIfOrphaned(callId);
+    }, env.RECONNECT_GRACE_MS);
+    this.orphanTimers.add(timer);
+  }
+
+  private async closeIfOrphaned(callId: string) {
+    if (this.runtimes.get(callId)?.session) return;
+    const record = await this.prisma.call.findUnique({ where: { id: callId } });
+    if (!record || !isOpenRecord(record)) return;
+    const lastSeen = (record.heartbeatAt ?? record.createdAt).getTime();
+    if (Date.now() - lastSeen < env.RECONNECT_GRACE_MS) {
+      this.scheduleOrphanCheck(callId);
+      return;
+    }
+    this.logger.warn(`Call ${callId} is not served by any running server; closing it`);
+    await this.emit(callId, {
+      type: 'call.error',
+      data: { message: 'The voice connection was lost during a server restart' },
+    });
+    if (record.providerCallId && this.telephony) await this.hangup(callId);
+    else await this.finalize(callId, 'failed');
+  }
+
+  private async beat() {
+    const ids = [...this.runtimes.keys()];
+    if (!ids.length) return;
+    await this.prisma.call
+      .updateMany({ where: { id: { in: ids } }, data: { heartbeatAt: new Date() } })
+      .catch((error: unknown) => this.logger.warn(`Heartbeat failed: ${String(error)}`));
+  }
+
+  private resumeTurn(runtime: CallRuntime) {
+    if (runtime.mode === 'autopilot') void this.runAutopilot(runtime);
+    else this.startAgentTurn(runtime);
+  }
+
+  private startAgentTurn(runtime: CallRuntime, skipFiller = false) {
     this.clearTimers(runtime);
     runtime.awaitingReply = true;
     runtime.fillersThisTurn = 0;
-    if (env.FILLER_DELAY_MS > 0) {
+    if (env.FILLER_DELAY_MS > 0 && !skipFiller) {
       runtime.fillerTimer = setTimeout(() => void this.speakFiller(runtime), env.FILLER_DELAY_MS);
     }
     runtime.agentTimer = setTimeout(() => void this.onAgentTimeout(runtime), env.AGENT_TIMEOUT_MS);
@@ -376,7 +432,8 @@ export class CallsService implements OnModuleInit {
   }
 
   private async speakFiller(runtime: CallRuntime) {
-    if (!runtime.awaitingReply || !runtime.session || !env.FILLER_PHRASES.length) return;
+    if (!runtime.awaitingReply || !runtime.session || runtime.callerSpeaking) return;
+    if (!env.FILLER_PHRASES.length) return;
     const text = env.FILLER_PHRASES[runtime.fillersThisTurn % env.FILLER_PHRASES.length];
     runtime.fillersThisTurn += 1;
     runtime.session.speak(text, true);
@@ -392,7 +449,7 @@ export class CallsService implements OnModuleInit {
       call: { to: runtime.to, goal: runtime.goal, context: runtime.context },
       transcript: () => runtime.transcript,
       instructions: () => runtime.instructions,
-      speak: (token, last) => runtime.session?.speak(token, last),
+      speak: (token, last) => this.send(runtime, token, last),
       said: (text) => {
         runtime.transcript.push({ speaker: 'assistant', text });
         void this.emit(runtime.id, { type: 'assistant.said', data: { text, by: 'autopilot' } });
@@ -434,9 +491,22 @@ export class CallsService implements OnModuleInit {
     });
   }
 
-  private speak(runtime: CallRuntime, text: string) {
-    if (runtime.session) runtime.session.speak(text, true);
-    else runtime.pending.push(text);
+  private async addInstruction(runtime: CallRuntime, text: string) {
+    runtime.instructions.push(text);
+    await this.emit(runtime.id, { type: 'supervisor.instruction', data: { text } });
+  }
+
+  private send(runtime: CallRuntime, token: string, last: boolean) {
+    if (!runtime.session) runtime.pending.push({ token, last });
+    else if (runtime.callerSpeaking) runtime.held.push({ token, last });
+    else runtime.session.speak(token, last);
+  }
+
+  private releaseHeld(runtime: CallRuntime) {
+    clearTimeout(runtime.holdTimer);
+    runtime.holdTimer = undefined;
+    runtime.callerSpeaking = false;
+    for (const chunk of runtime.held.splice(0)) this.send(runtime, chunk.token, chunk.last);
   }
 
   private hangupAfterSpeech(runtime: CallRuntime, text: string) {
@@ -446,13 +516,10 @@ export class CallsService implements OnModuleInit {
   }
 
   private async finalize(callId: string, status: CallStatus) {
-    const runtime = this.runtimes.get(callId);
+    const runtime = this.runtimes.get(callId) ?? (await this.restore(callId));
     this.runtimes.delete(callId);
-    if (runtime) {
-      this.clearTimers(runtime);
-      runtime.autopilot?.abort();
-      for (const resolve of runtime.supervisorWaiters.splice(0)) resolve('The call has ended.');
-    }
+    this.dispose(runtime);
+    for (const resolve of runtime.supervisorWaiters.splice(0)) resolve('The call has ended.');
     const summary = await this.summarize(runtime);
     await this.prisma.call.update({
       where: { id: callId },
@@ -461,12 +528,8 @@ export class CallsService implements OnModuleInit {
     await this.emit(callId, { type: 'call.ended', data: { status, summary } });
   }
 
-  private async summarize(runtime?: CallRuntime) {
-    if (
-      !runtime ||
-      !this.autopilotDriver ||
-      !runtime.transcript.some((line) => line.speaker === 'caller')
-    ) {
+  private async summarize(runtime: CallRuntime) {
+    if (!this.autopilotDriver || !runtime.transcript.some((line) => line.speaker === 'caller')) {
       return null;
     }
     try {
@@ -487,14 +550,37 @@ export class CallsService implements OnModuleInit {
     runtime.agentTimer = undefined;
   }
 
+  private dispose(runtime: CallRuntime) {
+    this.clearTimers(runtime);
+    clearTimeout(runtime.holdTimer);
+    runtime.holdTimer = undefined;
+    runtime.autopilot?.abort();
+  }
+
   private emit(callId: string, event: NewCallEvent) {
     return this.log.append(callId, event);
   }
 
-  private runtime(callId: string) {
-    const runtime = this.runtimes.get(callId);
-    if (!runtime) throw new NotFoundException(`Call ${callId} is not active`);
+  private async live(callId: string) {
+    const existing = this.runtimes.get(callId);
+    if (existing) return existing;
+    const record = await this.findRecord(callId);
+    if (!isOpenRecord(record)) throw new NotFoundException(`Call ${callId} is not active`);
+    const runtime = await this.restore(callId);
+    this.runtimes.set(callId, runtime);
     return runtime;
+  }
+
+  private restore(callId: string) {
+    const inFlight = this.restoring.get(callId);
+    if (inFlight) return inFlight;
+    const restoring = (async () => {
+      const record = await this.findRecord(callId);
+      const events = await this.log.list({ callId, after: 0, limit: 5_000 });
+      return replayEvents(createRuntime(record), events);
+    })().finally(() => this.restoring.delete(callId));
+    this.restoring.set(callId, restoring);
+    return restoring;
   }
 
   private async findRecord(callId: string) {

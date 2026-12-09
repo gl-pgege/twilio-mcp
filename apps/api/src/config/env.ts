@@ -44,6 +44,8 @@ const EnvSchema = z.object({
   FILLER_PHRASES: list.default(['Mm-hmm, one moment.', 'Okay, just a second.', 'Let me check.']),
   AGENT_TIMEOUT_MS: z.coerce.number().int().min(1000).default(8000),
   SUPERVISOR_WAIT_MS: z.coerce.number().int().min(0).default(10000),
+  TURN_MIN_SILENCE_MS: z.coerce.number().int().min(100).max(2000).default(500),
+  RECONNECT_GRACE_MS: z.coerce.number().int().min(1000).default(30000),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

@@ -4,6 +4,7 @@ const setup = () => {
   const sent: unknown[] = [];
   const handler: RelayHandler = {
     connected: vi.fn(async () => undefined),
+    speechStarted: vi.fn(async () => undefined),
     speech: vi.fn(async () => undefined),
     interrupted: vi.fn(async () => undefined),
     digit: vi.fn(async () => undefined),
@@ -21,11 +22,22 @@ describe('RelaySession', () => {
     await session.receive(JSON.stringify({ type: 'interrupt', utteranceUntilInterrupt: 'Hi, I' }));
     await session.receive(JSON.stringify({ type: 'dtmf', digit: '5' }));
     await session.receive(JSON.stringify({ type: 'error', description: 'boom' }));
-    expect(handler.connected).toHaveBeenCalledWith(session);
+    expect(handler.connected).toHaveBeenCalledWith(session, false);
     expect(handler.speech).toHaveBeenCalledWith('Hello');
     expect(handler.interrupted).toHaveBeenCalledWith('Hi, I');
     expect(handler.digit).toHaveBeenCalledWith('5');
     expect(handler.failed).toHaveBeenCalledWith('boom');
+  });
+
+  it('reports turn starts and reconnects', async () => {
+    const { session, handler } = setup();
+    await session.receive(JSON.stringify({ type: 'setup', connectionType: 'reconnect' }));
+    await session.receive(
+      JSON.stringify({ type: 'prompt', voicePrompt: '', last: false, turnState: 'start' }),
+    );
+    expect(handler.connected).toHaveBeenCalledWith(session, true);
+    expect(handler.speechStarted).toHaveBeenCalledTimes(1);
+    expect(handler.speech).not.toHaveBeenCalled();
   });
 
   it('ignores partial prompts, empty prompts and invalid JSON', async () => {

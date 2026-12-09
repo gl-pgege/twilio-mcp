@@ -27,6 +27,10 @@ export class TwilioTelephony implements TelephonyProvider {
     return { providerCallId: call.sid };
   }
 
+  async getStatus(providerCallId: string) {
+    return (await this.client.calls(providerCallId).fetch()).status;
+  }
+
   async hangup(providerCallId: string) {
     await this.client.calls(providerCallId).update({ status: 'completed' });
   }

@@ -5,7 +5,8 @@ export interface RelaySocket {
 }
 
 export interface RelayHandler {
-  connected(session: RelaySession): Promise<void>;
+  connected(session: RelaySession, reconnect: boolean): Promise<void>;
+  speechStarted(): Promise<void>;
   speech(text: string): Promise<void>;
   interrupted(heardUntil: string): Promise<void>;
   digit(digit: string): Promise<void>;
@@ -13,8 +14,8 @@ export interface RelayHandler {
 }
 
 type InboundMessage =
-  | { type: 'setup' }
-  | { type: 'prompt'; voicePrompt?: string; last?: boolean }
+  | { type: 'setup'; connectionType?: string }
+  | { type: 'prompt'; voicePrompt?: string; last?: boolean; turnState?: string }
   | { type: 'interrupt'; utteranceUntilInterrupt?: string }
   | { type: 'dtmf'; digit?: string }
   | { type: 'error'; description?: string }
@@ -45,7 +46,13 @@ export class RelaySession implements VoiceSession {
     } catch {
       return;
     }
-    if (message.type === 'setup') return this.handler.connected(this);
+    if (message.type === 'setup') {
+      const reconnect = 'connectionType' in message && message.connectionType === 'reconnect';
+      return this.handler.connected(this, reconnect);
+    }
+    if (message.type === 'prompt' && 'turnState' in message && message.turnState === 'start') {
+      return this.handler.speechStarted();
+    }
     if (message.type === 'prompt' && 'voicePrompt' in message) {
       const text = message.voicePrompt?.trim();
       if (text && message.last !== false) await this.handler.speech(text);

@@ -31,3 +31,11 @@ Last verified: 2026-11-27. See the stack-currency protocol in `CLAUDE.md`.
 6. shadcn 4 generates components that import `cn` from the npm package `cn`, shadcn's own compiled replacement for `clsx` + `tailwind-merge` (github.com/shadcn-ui/cn). `src/lib/utils.ts` re-exports it, so app code and generated components use the same helper.
 7. Yarn built-ins shadow script names (`yarn up` is upgrade). Infra scripts are `start`, `stop`, `logs`, `reset` for that reason.
 8. Postgres defaults to host port 5440 to avoid clashing with other local databases.
+
+## Added for this project (2026-12-09)
+
+| Area           | Choice                                         | Version   | Why                                                                                       | Watch                                                                              |
+| -------------- | ---------------------------------------------- | --------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| MCP server     | `@nestjs/mcp` + `@modelcontextprotocol/server` | 1.0 / 2.5 | Official Nest module: decorators, guards, stateless HTTP and stdio, in-memory test client | 1.0 shipped 2026-12-04; SDK v1 (`@modelcontextprotocol/sdk`) is the previous major |
+| Telephony      | `twilio` (ConversationRelay)                   | 6.4       | Speech-to-text, text-to-speech and turn detection handled by Twilio                       |                                                                                    |
+| LLM (optional) | `@anthropic-ai/sdk`                            | 1.18      | Autopilot and summaries                                                                   |                                                                                    |

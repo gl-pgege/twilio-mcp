@@ -10,6 +10,7 @@ export interface TelephonyProvider {
   readonly from: string;
   placeCall(request: PlaceCallRequest): Promise<{ providerCallId: string }>;
   hangup(providerCallId: string): Promise<void>;
+  getStatus(providerCallId: string): Promise<string>;
 }
 
 export interface VoiceSession {
