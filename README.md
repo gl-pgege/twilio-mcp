@@ -2,6 +2,25 @@
 
 An MCP server that lets agents place outbound phone calls and hold conversations. Twilio ConversationRelay handles speech-to-text, text-to-speech and barge-in. The agent talks through MCP tools, or hands the call to a Claude "autopilot" that runs inside the server.
 
+## Before you start
+
+> [!IMPORTANT]
+> Install these first. **None of them come with macOS**, and `yarn start` fails without the required ones. Run `yarn preflight` at any point: it checks each item and prints the fix for anything missing. `yarn start` runs it automatically.
+
+| Need                         | Why                                                                                            | Install (macOS)                                                                | Check                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------- |
+| Node 24                      | Runs the API, web app and tooling (`.nvmrc`)                                                   | `brew install node@24`, or nvm/volta/fnm                                       | `node -v`                                   |
+| Yarn                         | Package manager. Yarn 4.12 is vendored in `.yarn/releases`; any `yarn` command hands off to it | `corepack enable` (bundled with Node), or `npm i -g yarn`                      | `yarn -v` shows 4.12.0 inside the repo      |
+| Docker                       | Runs Postgres (`infra/docker-compose.yml`, port 5441)                                          | Docker Desktop, OrbStack or Colima                                             | `docker ps`                                 |
+| cloudflared (or ngrok)       | Gives Twilio a public HTTPS URL that reaches your machine                                      | `brew install cloudflared` (or `brew install ngrok` plus a free ngrok account) | `cloudflared --version`                     |
+| Twilio account               | Places the calls                                                                               | Sign up at twilio.com, then buy a number with Voice capability                 | Console shows an Account SID and Auth Token |
+| An MCP client                | The agent that uses the tools, for example Claude Code                                         | `npm i -g @anthropic-ai/claude-code`                                           | `claude --version`                          |
+| Anthropic API key (optional) | Autopilot and call summaries only                                                              | console.anthropic.com                                                          |                                             |
+
+Required: Node, Yarn, Docker (running), a tunnel (for local development), a Twilio account and an MCP client. Optional: the Anthropic API key.
+
+Twilio Trial accounts can only call numbers listed under Phone Numbers → Verified Caller IDs. The person answering must press a key after the trial announcement before the call reaches the server.
+
 ## How a call works
 
 1. `place_call` returns a `call_id` immediately. The phone rings in the background.
@@ -37,9 +56,9 @@ Restarts:
 
 ## Setup
 
-Requirements: Node 24, Docker, a Twilio account with a voice number, and a public HTTPS URL for Twilio webhooks.
+Install the [prerequisites](#before-you-start) first.
 
-1. `yarn install`, then `yarn setup` to create `.env` from `.env.example`.
+1. `yarn install`, then `yarn setup` to create `.env` from `.env.example`. Run `yarn preflight` to check what's still missing.
 2. Expose the API: `cloudflared tunnel --url http://localhost:3011` (or `ngrok http 3011`), then set `PUBLIC_URL` to the HTTPS URL it prints.
 3. Fill in `.env`:
    - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`.

@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "setup": "test -f .env || cp .env.example .env",
-    "start": "yarn infra:up && yarn db:deploy && yarn dev",
+    "preflight": "node tools/preflight.mjs",
+    "start": "yarn preflight && yarn infra:up && yarn db:deploy && yarn dev",
     "dev": "nx run-many -t dev -p web api",
     "dev:web": "nx run web:dev",
     "dev:api": "nx run api:dev",

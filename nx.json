@@ -5,10 +5,26 @@
     "default": ["{projectRoot}/**/*", "{workspaceRoot}/tsconfig.base.json"]
   },
   "targetDefaults": {
-    "build": { "dependsOn": ["^build"], "cache": true, "outputs": ["{projectRoot}/dist"] },
-    "typecheck": { "dependsOn": ["^build"], "cache": true },
-    "lint": { "cache": true },
-    "test": { "dependsOn": ["^build"], "cache": true },
-    "dev": { "dependsOn": ["^build"], "continuous": true }
-  }
+    "build": {
+      "dependsOn": ["^build"],
+      "cache": true,
+      "outputs": ["{projectRoot}/dist"]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"],
+      "cache": true
+    },
+    "lint": {
+      "cache": true
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "cache": true
+    },
+    "dev": {
+      "dependsOn": ["^build"],
+      "continuous": true
+    }
+  },
+  "analytics": false
 }
